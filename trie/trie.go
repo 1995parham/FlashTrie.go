@@ -44,7 +44,7 @@ func (t *Trie[V]) Divide(stride uint) [][]*Trie[V] {
 	builder = func(root *Node[V], level uint) *Trie[V] {
 		// Corrects root value
 		if root.Value == nil {
-			if val, found := t.Lookup(root.prefix + "*"); found {
+			if val, found := t.Lookup(root.prefix); found {
 				root.Value = &val
 			}
 		}

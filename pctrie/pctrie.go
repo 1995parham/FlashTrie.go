@@ -32,9 +32,15 @@ func New[V any](tr *trie.Trie[V], compSize int) *PCTrie[V] {
 	bm := newBitmap(size)
 	idx := 0
 
+	// Nodes above the first group have no group of their own, so the first group holds their values.
+	above := false
+	for t := 2; t < compSize && t < len(nodes); t++ {
+		above = above || nodes[t].Value != nil
+	}
+
 	// All PC-Trie node
 	for s := compSize; s < len(nodes)-1; s += compSize {
-		empty := true
+		empty := s != compSize || !above
 		nh := make([]*V, compSize)
 
 		for t := s; t < s+compSize; t++ {
@@ -103,7 +109,7 @@ func (pc *PCTrie[V]) Lookup(route string) (V, bool, error) {
 	// how many bit we need for routing
 	bits := pc.height
 
-	for !indicator && bits > pc.compBits {
+	for !indicator && bits >= pc.compBits {
 		// given bitmap
 		b := route[:bits]
 
@@ -115,10 +121,13 @@ func (pc *PCTrie[V]) Lookup(route string) (V, bool, error) {
 
 		nhi = int(i)
 
-		// bitmap access
-		i, err = strconv.ParseInt(b[:bits-pc.compBits], 2, 0)
-		if err != nil {
-			return zero, false, fmt.Errorf("invalid route binary at offset: %w", err)
+		// bitmap access, where the first group has no bits before it
+		i = 0
+		if bits > pc.compBits {
+			i, err = strconv.ParseInt(b[:bits-pc.compBits], 2, 0)
+			if err != nil {
+				return zero, false, fmt.Errorf("invalid route binary at offset: %w", err)
+			}
 		}
 
 		// nolint: unconvert

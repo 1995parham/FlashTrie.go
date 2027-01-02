@@ -1,8 +1,11 @@
 package fltrie_test
 
 import (
+	"fmt"
 	"maps"
+	"math/rand/v2"
 	"net/netip"
+	"strings"
 	"testing"
 
 	"github.com/1995parham/FlashTrie.go/fltrie"
@@ -56,14 +59,107 @@ func TestAddAfterBuild(t *testing.T) {
 	require.ErrorIs(t, err, fltrie.ErrAlreadyBuilt)
 }
 
-func TestBuildWrongHeight(t *testing.T) {
+func TestBuildTooLongRoute(t *testing.T) {
 	t.Parallel()
 
 	fl := fltrie.New[netip.Addr, string](ipv4.NewAdapter(), ipv4.DefaultConfig())
-	require.NoError(t, fl.Add("*", "A"))
+	require.NoError(t, fl.Add(strings.Repeat("1", 33)+"*", "A"))
 
 	err := fl.Build()
 	require.ErrorIs(t, err, fltrie.ErrInvalidHeight)
+}
+
+func TestEmptyTable(t *testing.T) {
+	t.Parallel()
+
+	fl := fltrie.New[netip.Addr, string](ipv4.NewAdapter(), ipv4.DefaultConfig())
+	require.NoError(t, fl.Build())
+
+	_, found, err := fl.Lookup(netip.MustParseAddr("192.168.73.10"))
+	require.NoError(t, err)
+	assert.False(t, found)
+}
+
+// TestEveryPrefixLength builds one table for each prefix length, with the default route beside it.
+func TestEveryPrefixLength(t *testing.T) {
+	t.Parallel()
+
+	inside := netip.MustParseAddr("192.168.73.10")
+	outside := netip.MustParseAddr("64.0.0.1")
+
+	for bits := range 33 {
+		fl := fltrie.New[netip.Addr, string](ipv4.NewAdapter(), ipv4.DefaultConfig())
+
+		for cidr, hop := range map[string]string{"0.0.0.0/0": "default", fmt.Sprintf("%s/%d", inside, bits): "route"} {
+			if bits == 0 && hop == "default" {
+				continue
+			}
+
+			route, err := ipv4.ParseCIDR(cidr)
+			require.NoError(t, err)
+			require.NoError(t, fl.Add(route, hop))
+		}
+
+		require.NoError(t, fl.Build(), "/%d", bits)
+
+		hop, found, err := fl.Lookup(inside)
+		require.NoError(t, err)
+		assert.True(t, found)
+		assert.Equal(t, "route", hop, "/%d", bits)
+
+		if bits > 0 {
+			hop, found, err = fl.Lookup(outside)
+			require.NoError(t, err)
+			assert.True(t, found)
+			assert.Equal(t, "default", hop, "/%d", bits)
+		}
+	}
+}
+
+// TestAgainstLinearSearch compares random tables with a search through all the routes.
+func TestAgainstLinearSearch(t *testing.T) {
+	t.Parallel()
+
+	rnd := rand.New(rand.NewPCG(1, 2)) // nolint: gosec
+
+	// The addresses stay in a few networks, so that the routes overlap.
+	randomAddr := func() netip.Addr {
+		return netip.AddrFrom4([4]byte{10, byte(rnd.IntN(3)), byte(rnd.IntN(3)), byte(rnd.IntN(256))})
+	}
+
+	for range 200 {
+		fl := fltrie.New[netip.Addr, string](ipv4.NewAdapter(), ipv4.DefaultConfig())
+		routes := make(map[netip.Prefix]string)
+
+		for range rnd.IntN(30) {
+			prefix := netip.PrefixFrom(randomAddr(), rnd.IntN(33)).Masked()
+			routes[prefix] = prefix.String()
+		}
+
+		for prefix, hop := range routes {
+			route, err := ipv4.ParseCIDR(prefix.String())
+			require.NoError(t, err)
+			require.NoError(t, fl.Add(route, hop))
+		}
+
+		require.NoError(t, fl.Build())
+
+		for range 100 {
+			addr := randomAddr()
+			want, longest := "", -1
+
+			for prefix, hop := range routes {
+				if prefix.Contains(addr) && prefix.Bits() > longest {
+					want, longest = hop, prefix.Bits()
+				}
+			}
+
+			got, found, err := fl.Lookup(addr)
+			require.NoError(t, err)
+			require.Equal(t, longest >= 0, found, "%s in %v", addr, routes)
+			require.Equal(t, want, got, "%s in %v", addr, routes)
+		}
+	}
 }
 
 func TestBuildTwice(t *testing.T) {

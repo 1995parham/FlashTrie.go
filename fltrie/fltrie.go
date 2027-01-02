@@ -11,7 +11,7 @@ import (
 
 var (
 	ErrAlreadyBuilt  = errors.New("flash trie is already built")
-	ErrInvalidHeight = errors.New("flash trie height does not match config KeyBits")
+	ErrInvalidHeight = errors.New("route is longer than config KeyBits")
 	ErrInvalidRoute  = errors.New("encoded route length does not match config KeyBits")
 )
 
@@ -51,7 +51,8 @@ func New[K, V any](adapter Adapter[K], cfg Config) *FLTrie[K, V] {
 		numDivideLevels++
 	}
 
-	numPCTrieLevels := numDivideLevels - cfg.TrieDepth
+	// The extra level holds the routes that are as long as the key itself (a /32 in IPv4).
+	numPCTrieLevels := numDivideLevels - cfg.TrieDepth + 1
 
 	return &FLTrie[K, V]{
 		adapter: adapter,
@@ -75,9 +76,11 @@ func (fl *FLTrie[K, V]) Add(route string, value V) error {
 }
 
 // Build builds flash trie multi-level hierarchy.
+// Routes can have any length up to KeyBits; a longer one fails with ErrInvalidHeight.
 func (fl *FLTrie[K, V]) Build() error {
-	if fl.trie.Height != fl.config.KeyBits {
-		return fmt.Errorf("%w: got %d, want %d", ErrInvalidHeight, fl.trie.Height, fl.config.KeyBits)
+	// Height counts the nodes on the longest path, so it is one more than the longest route.
+	if longest := fl.trie.Height - 1; longest > fl.config.KeyBits {
+		return fmt.Errorf("%w: longest route has %d bits, keys have %d", ErrInvalidHeight, longest, fl.config.KeyBits)
 	}
 
 	if fl.built {
@@ -138,25 +141,48 @@ func (fl *FLTrie[K, V]) Lookup(key K) (V, bool, error) {
 		hasResult = true
 	}
 
-	// Dynamic pctrie levels
-	prefixEnd := firstLevelBits
-
+	// Dynamic pctrie levels: a deeper level holds longer routes, so its result wins.
 	for i := range fl.pctries {
-		if he, ok := fl.pctries[i][route[:prefixEnd]]; ok {
-			nhi, found, lookupErr := he.pctrie.Lookup(route[prefixEnd : prefixEnd+fl.config.Stride])
-			if lookupErr != nil {
-				return zero, false, fmt.Errorf("level %d lookup: %w", i+int(fl.config.TrieDepth), lookupErr)
-			}
-
-			if found {
-				result, hasResult = nhi, true
-			} else if he.value != nil {
-				result, hasResult = *he.value, true
-			}
+		val, found, err := fl.lookupLevel(i, route)
+		if err != nil {
+			return zero, false, err
 		}
 
-		prefixEnd += fl.config.Stride
+		if found {
+			result, hasResult = val, true
+		}
 	}
 
 	return result, hasResult, nil
+}
+
+// lookupLevel looks up an encoded key in one pctrie level.
+func (fl *FLTrie[K, V]) lookupLevel(idx int, route string) (V, bool, error) {
+	var zero V
+
+	lvl := uint(idx) + fl.config.TrieDepth // nolint: gosec
+	prefixEnd := min(lvl*fl.config.Stride, fl.config.KeyBits)
+
+	he, ok := fl.pctries[idx][route[:prefixEnd]]
+	if !ok {
+		return zero, false, nil
+	}
+
+	// At the last level nothing is left of the key, and only the root of the subtrie can match.
+	if prefixEnd < fl.config.KeyBits {
+		val, found, err := he.pctrie.Lookup(route[prefixEnd:])
+		if err != nil {
+			return zero, false, fmt.Errorf("level %d lookup: %w", lvl, err)
+		}
+
+		if found {
+			return val, true, nil
+		}
+	}
+
+	if he.value != nil {
+		return *he.value, true, nil
+	}
+
+	return zero, false, nil
 }

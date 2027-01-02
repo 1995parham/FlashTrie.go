@@ -222,3 +222,17 @@ func BenchmarkLookup(b *testing.B) {
 		tr.Lookup("100")
 	}
 }
+
+func TestDivideInheritsOnlyFromAbove(t *testing.T) {
+	t.Parallel()
+
+	tr := trie.New[string]()
+	tr.Add("0*", "above")
+	tr.Add("010*", "left half")
+
+	tries := tr.Divide(2)
+
+	require.Len(t, tries[1], 1)
+	assert.Equal(t, "01", tries[1][0].Prefix)
+	assert.Equal(t, "above", *tries[1][0].Root.Value)
+}

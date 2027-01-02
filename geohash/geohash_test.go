@@ -132,10 +132,6 @@ func TestRoundTrip(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, fl.Add(prefix, "Aalborg"))
 
-	// The trie needs Height == KeyBits (30). The longest prefix must be 29 bits.
-	// Add a dummy 29-bit route in a non-overlapping region to satisfy this.
-	require.NoError(t, fl.Add(strings.Repeat("0", 29)+"*", "dummy"))
-
 	require.NoError(t, fl.Build())
 
 	val, found, err := fl.Lookup(geohash.Coord{Lat: 57.64911, Lng: 10.40744})
